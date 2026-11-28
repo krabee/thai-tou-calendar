@@ -1,0 +1,108 @@
+# Thai TOU (MEA / PEA) on-peak / off-peak for Home Assistant — package file.
+#
+# Install: put this file in <config>/packages/ and make sure configuration.yaml has
+#   homeassistant:
+#     packages: !include_dir_named packages
+# then restart Home Assistant (the `rest` integration is YAML-only).
+#
+# Before installing, edit the ONE line marked "EDIT": choose mea or pea in the URL
+# (it points at github.com/krabee/thai-tou-calendar). The file for the current year is fetched every 6 hours;
+# the last good copy is kept (also across restarts), so a failed fetch changes nothing.
+#
+# Entities created:
+#   sensor.tou_calendar_fetch   raw fetch; goes unavailable when the fetch fails (expected)
+#   sensor.tou_calendar         year of the calendar in use; keeps the last good fetch
+#   binary_sensor.tou_on_peak   on = on-peak now; attribute calendar_loaded tells whether
+#                               this year's holiday list is loaded
+#   sensor.tou_period           "on_peak" / "off_peak" — for utility_meter tariffs
+#
+# Requires: Home Assistant's time zone set to Asia/Bangkok (Settings > System > General).
+
+rest:
+  - resource_template: "https://raw.githubusercontent.com/krabee/thai-tou-calendar/main/mea/{{ now().year }}.json"  # EDIT: mea or pea
+    scan_interval: 21600
+    timeout: 30
+    sensor:
+      - name: "TOU calendar fetch"
+        unique_id: tou_calendar_fetch
+        value_template: "{{ value_json.year }}"
+        json_attributes:
+          - utility
+          - on_peak
+          - holidays
+
+template:
+  # Keeps the last good fetch. A trigger-based template entity restores its state and
+  # attributes after a restart, and the condition stops a failed fetch from erasing it.
+  - triggers:
+      - trigger: state
+        entity_id: sensor.tou_calendar_fetch
+      - trigger: homeassistant
+        event: start
+    conditions:
+      - condition: template
+        value_template: >-
+          {{ states('sensor.tou_calendar_fetch') | is_number
+             and state_attr('sensor.tou_calendar_fetch', 'holidays') is not none }}
+    sensor:
+      - name: "TOU calendar"
+        unique_id: tou_calendar
+        icon: mdi:calendar-clock
+        state: "{{ states('sensor.tou_calendar_fetch') | int }}"
+        attributes:
+          utility: "{{ state_attr('sensor.tou_calendar_fetch', 'utility') }}"
+          on_peak_days: "{{ state_attr('sensor.tou_calendar_fetch', 'on_peak')['days'] }}"
+          on_peak_start: "{{ state_attr('sensor.tou_calendar_fetch', 'on_peak')['start'] }}"
+          on_peak_end: "{{ state_attr('sensor.tou_calendar_fetch', 'on_peak')['end'] }}"
+          holidays: >-
+            {{ state_attr('sensor.tou_calendar_fetch', 'holidays')
+               | selectattr('on_weekday') | map(attribute='date') | list }}
+
+  # Evaluated locally every minute (templates using now() re-render each minute).
+  # If this year's calendar is not loaded, holidays are unknown and every weekday
+  # 09:00-22:00 counts as on-peak (calendar_loaded = false says so).
+  - binary_sensor:
+      - name: "TOU on-peak"
+        unique_id: tou_on_peak
+        icon: mdi:transmission-tower
+        state: >-
+          {% set cal = 'sensor.tou_calendar' %}
+          {% set loaded = states(cal) | int(0) == now().year %}
+          {% set days = (state_attr(cal, 'on_peak_days') if loaded else none) or ['mon','tue','wed','thu','fri'] %}
+          {% set start = (state_attr(cal, 'on_peak_start') if loaded else none) or '09:00' %}
+          {% set end = (state_attr(cal, 'on_peak_end') if loaded else none) or '22:00' %}
+          {% set hol = (state_attr(cal, 'holidays') if loaded else none) or [] %}
+          {% set dow = ['mon','tue','wed','thu','fri','sat','sun'][now().weekday()] %}
+          {% set hm = now().strftime('%H:%M') %}
+          {{ dow in days and now().date().isoformat() not in hol and hm >= start and hm < end }}
+        attributes:
+          calendar_loaded: "{{ states('sensor.tou_calendar') | int(0) == now().year }}"
+          utility: "{{ state_attr('sensor.tou_calendar', 'utility') }}"
+
+  - sensor:
+      - name: "TOU period"
+        unique_id: tou_period
+        icon: mdi:clock-time-four-outline
+        state: "{{ 'on_peak' if is_state('binary_sensor.tou_on_peak', 'on') else 'off_peak' }}"
+
+# Optional: split grid import into on-peak / off-peak kWh.
+# 1. Create a Utility Meter helper (Settings > Devices & services > Helpers) on your
+#    grid IMPORT energy sensor (kWh, total_increasing) with tariffs: on_peak, off_peak.
+#    It creates select.<name>.
+# 2. Keep its tariff in step with sensor.tou_period, for example with this automation
+#    (replace select.grid_import_tou with the select your helper created):
+#
+# automation:
+#   - alias: "TOU: follow on-peak / off-peak"
+#     triggers:
+#       - trigger: state
+#         entity_id: sensor.tou_period
+#       - trigger: homeassistant
+#         event: start
+#     actions:
+#       - action: select.select_option
+#         target:
+#           entity_id: select.grid_import_tou
+#         data:
+#           option: "{{ states('sensor.tou_period') }}"
+#     mode: single
