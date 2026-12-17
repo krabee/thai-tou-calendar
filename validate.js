@@ -4,9 +4,10 @@
 // Usage:  node validate.js            check every file
 //         node validate.js mea/2027.json   check one file
 //
-// Checks: filename year == "year" field; every date is a real date inside that year;
-// no duplicates; dates sorted; "on_weekday" agrees with the actual day of the week;
-// on_peak has days/start/end in HH:MM. Also reports (as a warning, not an error)
+// Checks: year and utility match the file path; timezone is Asia/Bangkok;
+// every date is a real date inside that year; no duplicates; dates sorted;
+// "on_weekday" agrees with the actual day of the week; on_peak has at least
+// one valid day and HH:MM start/end times. Also reports (as a warning, not an error)
 // when two utilities list different weekday holidays for the same year.
 // Exit 0 = no errors, 1 = errors found. No dependencies.
 'use strict';
@@ -40,12 +41,17 @@ for (const file of listFiles()) {
   try { j = JSON.parse(fs.readFileSync(file, 'utf8')); } catch (e) { err(rel, `not valid JSON: ${e.message}`); continue; }
 
   const fileYear = Number(path.basename(file, '.json'));
+  const fileUtility = path.basename(path.dirname(file)).toUpperCase();
+  const utilityMatchesDirectory = ['MEA', 'PEA'].includes(fileUtility) && j.utility === fileUtility;
   if (j.schema !== 1) err(rel, `schema is ${j.schema}, expected 1`);
   if (j.year !== fileYear) err(rel, `"year" is ${j.year} but the file is ${fileYear}.json`);
-  if (!j.utility) err(rel, 'missing "utility"');
+  if (!utilityMatchesDirectory) err(rel, '"utility" must be "MEA" in mea/ or "PEA" in pea/');
+  if (j.timezone !== 'Asia/Bangkok') err(rel, '"timezone" must be "Asia/Bangkok"');
 
   const op = j.on_peak || {};
-  if (!Array.isArray(op.days) || !op.days.every((d) => DAYS.includes(d))) err(rel, 'on_peak.days must be a list of sun..sat');
+  if (!Array.isArray(op.days) || !op.days.length || !op.days.every((d) => DAYS.includes(d))) {
+    err(rel, 'on_peak.days must be a non-empty list of sun..sat');
+  }
   if (!HHMM.test(op.start || '') || !HHMM.test(op.end || '')) err(rel, 'on_peak.start/end must be HH:MM');
   else if (op.start >= op.end) err(rel, 'on_peak.start must be before on_peak.end');
 
@@ -68,7 +74,7 @@ for (const file of listFiles()) {
   }
 
   const wk = hol.filter((h) => h.on_weekday).map((h) => h.date);
-  (weekdaySets[fileYear] ||= {})[j.utility] = wk.join(',');
+  if (utilityMatchesDirectory) (weekdaySets[fileYear] ||= {})[fileUtility] = wk.join(',');
   console.log(`checked ${rel}: ${hol.length} dates, ${wk.length} on weekdays, on-peak ${op.days} ${op.start}-${op.end}`);
 }
 
