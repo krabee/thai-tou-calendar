@@ -89,3 +89,117 @@ Assistant's time zone to `Asia/Bangkok`, and restart.
 state across nine cases: 08:59, 09:00, 21:59 and 22:00 on a weekday; a Saturday; a
 weekday holiday; 2 January 2026; a substitute day; and a missing next-year file. All nine
 gave the expected result. **Not yet tested inside a real Home Assistant.**
+
+## Other systems (Python, JavaScript)
+
+The calendar files are plain JSON at a public URL, so anything that can fetch HTTP can
+use them; the Home Assistant package is only one consumer. The two examples below do the
+same thing, with no dependencies: fetch a year's file, then decide on-peak for a moment
+in Bangkok time.
+
+- Fetch a file once and keep it; do not fetch on every decision. The Home Assistant
+  package fetches every 6 hours.
+- A year that is not published yet gives HTTP 404, and the functions return `None` /
+  `null`. `is_on_peak` / `isOnPeak` then raise rather than guess: decide yourself what to
+  do until the file appears (the Home Assistant package counts every weekday 09:00–22:00
+  as on-peak).
+- Pick the file by the **Bangkok** year. At 00:30 on 1 January in Bangkok it is still
+  31 December in UTC.
+- Thailand has no daylight saving time, so both examples use a fixed UTC+7 offset and
+  need no time-zone database.
+
+Python 3.9 or later:
+
+```python
+import json
+import urllib.error
+import urllib.request
+from datetime import datetime, timedelta, timezone
+
+BASE = "https://raw.githubusercontent.com/krabee/thai-tou-calendar/main"
+BKK = timezone(timedelta(hours=7))  # Thailand has no daylight saving time
+DAYS = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"]  # datetime.weekday() order
+
+
+def load_calendar(utility, year):
+    """Fetch mea/<year>.json or pea/<year>.json. None if that year is not published yet."""
+    try:
+        with urllib.request.urlopen(f"{BASE}/{utility}/{year}.json", timeout=10) as r:
+            cal = json.load(r)
+    except urllib.error.HTTPError as e:
+        if e.code == 404:
+            return None
+        raise
+    if cal.get("schema") != 1:
+        raise ValueError(f"unsupported schema {cal.get('schema')}")
+    return cal
+
+
+def is_on_peak(cal, when=None):
+    """True if `when` (a timezone-aware datetime; default now) is on-peak."""
+    t = (when or datetime.now(BKK)).astimezone(BKK)
+    if cal is None or cal["year"] != t.year:
+        raise ValueError(f"no {t.year} calendar loaded")
+    op = cal["on_peak"]
+    hhmm = t.strftime("%H:%M")
+    holidays = {h["date"] for h in cal["holidays"]}
+    return (DAYS[t.weekday()] in op["days"]
+            and t.date().isoformat() not in holidays
+            and op["start"] <= hhmm < op["end"])
+
+
+# Usage
+now = datetime.now(BKK)
+cal = load_calendar("mea", now.year)  # or "pea"
+print(is_on_peak(cal, now))
+```
+
+JavaScript (Node 18 or later, or a browser), as an ES module:
+
+```js
+const BASE = 'https://raw.githubusercontent.com/krabee/thai-tou-calendar/main';
+const DAYS = ['sun', 'mon', 'tue', 'wed', 'thu', 'fri', 'sat']; // getUTCDay() order
+
+// Fetch mea/<year>.json or pea/<year>.json. null if that year is not published yet.
+export async function loadCalendar(utility, year) {
+  const res = await fetch(`${BASE}/${utility}/${year}.json`);
+  if (res.status === 404) return null;
+  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  const cal = await res.json();
+  if (cal.schema !== 1) throw new Error(`unsupported schema ${cal.schema}`);
+  return cal;
+}
+
+// Bangkok wall-clock parts. Thailand has no daylight saving time, so it is always UTC+7.
+export function bangkok(when = new Date()) {
+  const iso = new Date(when.getTime() + 7 * 3600e3).toISOString();
+  return {
+    year: Number(iso.slice(0, 4)),
+    date: iso.slice(0, 10),
+    hhmm: iso.slice(11, 16),
+    day: DAYS[new Date(iso.slice(0, 10)).getUTCDay()],
+  };
+}
+
+// True if `when` (a Date; default now) is on-peak.
+export function isOnPeak(cal, when = new Date()) {
+  const t = bangkok(when);
+  if (!cal || cal.year !== t.year) throw new Error(`no ${t.year} calendar loaded`);
+  const op = cal.on_peak;
+  return op.days.includes(t.day)
+    && !cal.holidays.some((h) => h.date === t.date)
+    && op.start <= t.hhmm && t.hhmm < op.end;
+}
+
+// Usage
+const cal = await loadCalendar('mea', bangkok().year); // or 'pea'
+console.log(isOnPeak(cal));
+```
+
+**Tested:** both examples were run on 2026-12-17 against the checked-in files on 14 cases:
+08:59, 09:00, 21:59 and 22:00 on a weekday; a Saturday; a weekday holiday; 2 January 2026;
+a substitute day; 08:59 and 09:00 on the day after a holiday; a UTC time whose Bangkok
+date is a holiday; the 2027 New Year and the first 2027 Monday; and a Bangkok time
+already in 2027 with only the 2026 file loaded (raises). All gave the expected result. The
+fetch was tested live: `mea/2026` and `pea/2027` loaded, and `mea/2027` returned `None` /
+`null` because it is not published yet.
