@@ -88,7 +88,13 @@ Assistant's time zone to `Asia/Bangkok`, and restart.
 **Tested so far:** the templates were rendered with plain Jinja2 and mocked Home Assistant
 state across nine cases: 08:59, 09:00, 21:59 and 22:00 on a weekday; a Saturday; a
 weekday holiday; 2 January 2026; a substitute day; and a missing next-year file. All nine
-gave the expected result. **Not yet tested inside a real Home Assistant.**
+gave the expected result.
+
+**In a real Home Assistant:** one installation with the MEA calendar has run since
+2026-11-28. Its recorder shows `sensor.tou_period` switching at 09:00:00 and 22:00:00 on
+weekdays, and staying `off_peak` all day on the weekday holiday 2026-12-10 while the days
+before and after switched as usual (read 2026-12-17). The change to a new year's file on
+1 January has not happened yet there, so it is still untested in a real installation.
 
 ## Other systems (Python, JavaScript)
 
